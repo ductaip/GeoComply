@@ -314,7 +314,7 @@ Unthrottled (`REPLAY_SPEED=0`, my machine) the scorer handled 491.5 records/s.
 Redis mode, `make demo-crash` (CI run [47518596290](https://github.com/ductaip/GeoComply/actions/runs/47518596290)):
 scorer-1 scored 383 sessions and was killed; scorer-2 claimed its 7 unacked messages and scored 4047.
 That gives 4430 scored, 0 duplicates, 0 pending. On my machine the claimed count was 9, 3 and 7 over three runs.
-Scores are identical to local mode (`risk_score`, `decision`, `degraded` compared for all 4430 sessions; check run by hand, not a committed test).
+Scores after the crash are identical to local mode: CI compares all 4430 sessions by `session_id` (max |risk_score difference| 0.0, tolerance 1e-9; `decision` and `degraded` equal).
 
 ---
 
