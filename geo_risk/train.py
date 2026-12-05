@@ -166,6 +166,26 @@ def ring_negatives_table(records, y, groups, rings) -> list[str]:
     return lines + [""]
 
 
+def account_history_check(records, y, groups) -> list[str]:
+    """Would per-account history features help? (They would make the worker stateful.)
+
+    Both use only sessions strictly before the current one in the same account,
+    as a streaming worker would see them. AUC far from 0.5 in either direction
+    means signal.
+    """
+    df = pd.DataFrame({"acct": groups, "y": y,
+                       "ts": pd.to_datetime([r["event_ts"] for r in records], utc=True)})
+    df = df.sort_values(["acct", "ts"])
+    df["gap_s"] = df.groupby("acct")["ts"].diff().dt.total_seconds()
+    df["n_prior"] = df.groupby("acct").cumcount()
+    lines = ["## Account-history features (past sessions only)", "",
+             "| feature | rows | ROC-AUC |", "|---|---|---|"]
+    for col in ["gap_s", "n_prior"]:
+        d = df.dropna(subset=[col])
+        lines.append(f"| {col} | {len(d)} | {roc_auc_score(d['y'], d[col]):.3f} |")
+    return lines + [""]
+
+
 def split_metrics(y, scores, groups, rings) -> dict:
     is_ring = np.isin(groups, list(rings))
     out = {"ap": average_precision_score(y, scores), "roc_auc": roc_auc_score(y, scores)}
@@ -234,6 +254,7 @@ def main() -> None:
     report += evidence_for_exclusions(records, y, groups, load_records(stream_path))
     report += fold_balance_table(X, y, groups)
     report += ring_negatives_table(records, y, groups, rings)
+    report += account_history_check(records, y, groups)
     report += ablation_table(X, y, groups, rings)
 
     lr_oof = oof_scores(make_lr, X, y, groups, sgkf())
