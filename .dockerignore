@@ -1,0 +1,7 @@
+.venv
+.tools
+out
+.git
+.pytest_cache
+**/__pycache__
+GEOCOMPLY_TAKEHOME_PLAN.md

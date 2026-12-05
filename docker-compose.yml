@@ -1,0 +1,37 @@
+# BROKER=redis: Redis Streams + 1 producer + 2 scorer workers.
+# Use via `make run-redis` / `make demo-crash` (they reset Redis and export results).
+x-app: &app
+  build: .
+  depends_on:
+    redis:
+      condition: service_healthy
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    REPLAY_SECONDS: ${REPLAY_SECONDS:-60}
+    REPLAY_SPEED: ${REPLAY_SPEED:-}
+    CLAIM_IDLE_MS: ${CLAIM_IDLE_MS:-5000}
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 30
+  producer:
+    <<: *app
+    command: python -m geo_risk.redis_mode producer
+  scorer-1:
+    <<: *app
+    command: python -m geo_risk.redis_mode worker
+    environment: &worker_env
+      REDIS_URL: redis://redis:6379/0
+      CLAIM_IDLE_MS: ${CLAIM_IDLE_MS:-5000}
+      CONSUMER_NAME: scorer-1
+  scorer-2:
+    <<: *app
+    command: python -m geo_risk.redis_mode worker
+    environment:
+      <<: *worker_env
+      CONSUMER_NAME: scorer-2
