@@ -7,6 +7,7 @@
 - A streaming scorer that replays `stream_sessions.csv` through a bounded queue, scores the 8 malformed records as `degraded` instead of dropping them, and refuses to start if the model's sha256 does not match.
 - `make setup && make run && make inspect` on a machine with only `make` + `curl`; CI runs the same steps on a bare runner.
 - Finding 1: 90% of positives (583/646) sit in 6 "ring" accounts. Overall AP 0.906 is mostly those accounts; on ordinary accounts AP is 0.111.
+- Optional Redis Streams mode (`make demo-crash`): kill a worker mid-batch and nothing is lost or duplicated. CI checks this.
 - Finding 2: `noise_a` and the UA version identify the account, so they only look useful under random CV. Both are excluded.
 
 ---
@@ -85,11 +86,20 @@ Outputs in `out/`:
 | `dead_letter.jsonl` | sessions rejected and not scored: raw record + reason |
 | `metrics.json` | counts, `score_ms` and `queue_wait_ms` percentiles, throughput, max queue depth |
 
+**Optional: Redis Streams mode** (needs Docker with compose v2; this step is
+not covered by the no-Docker prerequisites above):
+
+```sh
+make run-redis    # Redis + 1 producer + 2 scorer workers, results exported to out/, then inspect
+make demo-crash   # SIGKILL scorer-1 mid-batch; scorer-2 claims its unacked messages
+make redis-down   # stop and remove the containers
+```
+
 **Configuration** (environment variables; defaults in the Makefile):
 
 | var | default | meaning |
 |---|---|---|
-| `BROKER` | `local` | in-process bounded queue (the only implemented broker) |
+| `BROKER` | `local` | `make run` uses the in-process queue; Redis mode has its own targets |
 | `INPUT_PATH` | `data/stream_sessions.csv` | stream to replay |
 | `MODEL_DIR` | `models` | `model.joblib` + `model_meta.json` |
 | `OUT_DIR` | `out` | output directory |
@@ -97,6 +107,9 @@ Outputs in `out/`:
 | `REPLAY_SPEED` | unset | explicit speed factor, overrides `REPLAY_SECONDS`; `0` = unthrottled |
 | `QUEUE_MAXSIZE` | `1000` | queue capacity; the producer blocks when it is full |
 | `TRAIN_PATH` | `data/sessions_train.csv` | used by `make train` |
+| `REDIS_PORT` / `REDIS_URL` | `6379` / `redis://localhost:6379/0` | Redis mode only (host side; containers use `redis://redis:6379/0`) |
+| `CLAIM_IDLE_MS` | `5000` | Redis mode: a message unacked this long is claimed by another worker |
+| `CRASH_AFTER` | `300` | `demo-crash`: kill scorer-1 after it has processed this many records |
 
 **Assumptions.**
 - Stream accounts are unseen accounts: train has 140 accounts, the stream 40, overlap 0.
@@ -237,11 +250,22 @@ scorer (main thread)                       model_io.load_model() at start:
    └─▶ out/metrics.json + progress log every 500 records
 ```
 
+**Redis mode** (`geo_risk/redis_mode.py`, same `score_message`):
+
+```
+producer ──XADD──▶ stream "sessions" ──XREADGROUP (group "scorers")──▶ scorer-1, scorer-2
+                     (waits if group lag > MAX_LAG)                       │ score
+                                                                          ├─ HSET out:scores[session_id]   (upsert)
+       scorer-2 XAUTOCLAIMs messages idle > CLAIM_IDLE_MS                 ├─ HSET out:quarantine / out:dead_letter
+       (left unacked by a dead worker)                                    └─ XACK  (only after the write)
+make … export ──▶ out/scores.csv, quarantine.jsonl, dead_letter.jsonl, metrics.json
+```
+
 ### Why this design
 
 <!-- TAI: viết lại -->
 - **A bounded in-process queue, not Kafka or Redis.** The assignment says to assume only a shell, `make` and internet. An in-process queue runs anywhere with no service to start, and it is the part I could fully test in the time available. It still has the properties that matter: a producer decoupled from the consumer, back-pressure, lag that can be measured (queue depth), and per-record isolation of failures.
-- **Traded away:** durability (a crash loses whatever is in the queue), more than one consumer, and replay from an offset.
+- **Traded away in local mode:** durability (a crash loses whatever is in the queue), more than one consumer, and replay from an offset. The Redis mode adds these with one container. It stays optional so the required path needs no Docker. <!-- TAI: viết lại -->
 - **The broker sits behind `publish` / `consume`**, so a networked broker can replace it without touching the scorer.
 - **Stateless scorer, one session at a time.** I did not build account-history features (sessions so far, time since last session), so the worker needs no state; with them it would need a per-account store. Scoring one session at a time keeps latency per session (`score_ms` p50 2.776 ms, p95 5.323 ms in the clean run).
 
@@ -267,7 +291,8 @@ scorer (main thread)                       model_io.load_model() at start:
 | No `session_id`, wrong number of CSV fields, non-record message, any unexpected exception | rejected to `dead_letter.jsonl`, not scored, stream continues | synthetic tests (the real stream has none: 0 lines) |
 | Model missing, sha256 mismatch, feature list drift, sklearn mismatch | `FATAL: …` and exit code 2 before scoring | tests in `tests/test_pipeline.py` |
 | Consumer slower than the stream | queue fills to `QUEUE_MAXSIZE`, producer blocks; nothing is dropped, memory bounded | back-pressure test; unthrottled run reached depth 999/1000 |
-| Scorer crashes mid-stream | **local mode: queued, unscored records are lost** and the replay must be rerun; `scores.csv` has no duplicates within a run | known limitation; fixed by an acked broker (100x section) |
+| Scorer crashes mid-stream (local mode) | queued, unscored records are lost and the replay must be rerun | known limitation of the in-process queue |
+| Scorer crashes mid-stream (Redis mode) | its unacked messages stay pending; another worker claims them after `CLAIM_IDLE_MS`; the sink is a hash keyed by `session_id`, so a message that was written but not acked is rewritten, not duplicated | `make demo-crash`, asserted in CI: 4430 scored, 0 duplicates, 0 pending, ≥1 claimed |
 
 <!-- TAI: viết lại --> Why score degraded records instead of dropping them:
 the remaining fields (`handshake_ms`, `sensor_consistency`) still carry most of
@@ -285,6 +310,11 @@ is in the top 10.
 | wall time / throughput | 62.954 s / 70.4 records/s (throughput is limited by the paced replay, not the scorer) |
 
 Unthrottled (`REPLAY_SPEED=0`, my machine) the scorer handled 491.5 records/s.
+
+Redis mode, `make demo-crash` (CI run [47518596290](https://github.com/ductaip/GeoComply/actions/runs/47518596290)):
+scorer-1 scored 383 sessions and was killed; scorer-2 claimed its 7 unacked messages and scored 4047.
+That gives 4430 scored, 0 duplicates, 0 pending. On my machine the claimed count was 9, 3 and 7 over three runs.
+Scores are identical to local mode (`risk_score`, `decision`, `degraded` compared for all 4430 sessions; check run by hand, not a committed test).
 
 ---
 
