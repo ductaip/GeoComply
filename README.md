@@ -42,7 +42,42 @@ already committed in `models/`; `make train` (optional, ~1 min) rebuilds it and
 **What you should see:** `make run` logs one warning per degraded record and ends
 with `done {...}`; then `make inspect` prints:
 
-<!-- INSPECT_OUTPUT -->
+```
+scores.csv         rows=4430  unique session_id=4430
+decisions          {'allow': 4192, 'review': 238}
+degraded (scored)  8  -> quarantine.jsonl lines=8
+rejected (no score) dead_letter.jsonl lines=0
+received=4430 scored=4430 rejected=0 duplicates=0
+score_ms           {'p50': 2.776, 'p95': 5.323, 'p99': 7.261, 'max': 16.346}
+queue_wait_ms      {'p50': 0.121, 'p95': 1.262, 'p99': 4.0, 'max': 13.405}
+throughput         70.4 records/s over 62.954 s (replay speed 86322.1x), max queue depth 1/1000
+
+Quarantined (scored, degraded):
+  h_001175  ['bad_timestamp']
+  h_003290  ['bad_payload_json']
+  h_002317  ['bad_number:handshake_ms']
+  h_001300  ['bad_number:handshake_ms']
+  h_000748  ['bad_payload_json']
+  h_000386  ['bad_number:retry_count']
+  h_003196  ['bad_number:retry_count']
+  h_004034  ['bad_timestamp']
+Dead letter (rejected): none
+
+Top 10 risk:
+session_id  risk_score decision  degraded
+  h_001765    1.000000   review     False
+  h_001175    1.000000   review      True
+  h_002008    1.000000   review     False
+  h_000391    1.000000   review     False
+  h_003180    1.000000   review     False
+  h_002582    1.000000   review     False
+  h_004038    1.000000   review     False
+  h_002482    1.000000   review     False
+  h_001359    0.999999   review     False
+  h_003623    0.999999   review     False
+```
+
+(From the clean-run in [docs/CLEAN_RUN.md](docs/CLEAN_RUN.md); timings vary by machine.)
 
 Outputs in `out/`: `scores.csv` (session_id, risk_score, decision, degraded,
 issues, model_version, score_ms), `quarantine.jsonl` (scored but degraded,
