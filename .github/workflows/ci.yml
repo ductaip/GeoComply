@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v5
       - run: make setup
       - run: make demo-crash
+      - name: redis-mode unit tests (poison messages) against the live Redis
+        run: REQUIRE_REDIS=1 .venv/bin/pytest -q tests/test_redis_mode.py
       - name: assert no session lost or duplicated after the crash
         run: |
           .venv/bin/python - <<'PY'

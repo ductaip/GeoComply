@@ -14,7 +14,8 @@ Roles (python -m geo_risk.redis_mode <role>):
   export    write out/scores.csv, quarantine.jsonl, dead_letter.jsonl, metrics.json
 
 Env: REDIS_URL (default redis://localhost:6379/0), CONSUMER_NAME (default
-hostname), CLAIM_IDLE_MS (5000), MAX_LAG (1000), plus the local-mode vars.
+hostname), CLAIM_IDLE_MS (5000), MAX_DELIVERIES (3), MAX_LAG (1000), plus the
+local-mode vars.
 """
 
 from __future__ import annotations
@@ -101,14 +102,11 @@ def worker() -> int:
     ensure_group(r)
     me = os.environ.get("CONSUMER_NAME") or socket.gethostname()
     claim_idle = int(os.environ.get("CLAIM_IDLE_MS", "5000"))
+    max_deliveries = int(os.environ.get("MAX_DELIVERIES", "3"))
     log.info("worker %s started, model %s", me, meta["model_version"])
 
     while True:
-        # First take over messages a dead consumer left unacked for too long.
-        _, claimed, _ = r.xautoclaim(STREAM, GROUP, me, min_idle_time=claim_idle, count=50)
-        if claimed:
-            log.warning("%s claimed %d stale messages", me, len(claimed))
-            r.hincrby(STATS + me, "claimed", len(claimed))
+        claimed = claim_stale(r, me, claim_idle, max_deliveries)
         fresh = r.xreadgroup(GROUP, me, {STREAM: ">"}, count=10, block=1000)
         batch = claimed + (fresh[0][1] if fresh else [])
         for msg_id, fields in batch:
@@ -116,6 +114,38 @@ def worker() -> int:
         if not batch and r.get(DONE_KEY) and group_lag(r) == 0:
             log.info("%s: stream drained, exiting", me)
             return 0
+
+
+def claim_stale(r: redis.Redis, me: str, claim_idle: int, max_deliveries: int) -> list:
+    """Take over messages a dead consumer left unacked; return those still worth scoring.
+
+    A message that has already been delivered more than max_deliveries times
+    probably kills whoever processes it (e.g. OOM). Scoring it again would
+    take down this worker too, and then the next one, so it is moved to the
+    dead letter as 'max_deliveries_exceeded' and acked instead.
+    """
+    _, claimed, _ = r.xautoclaim(STREAM, GROUP, me, min_idle_time=claim_idle, count=50)
+    if not claimed:
+        return []
+    log.warning("%s claimed %d stale messages", me, len(claimed))
+    r.hincrby(STATS + me, "claimed", len(claimed))
+    keep = []
+    for msg_id, fields in claimed:
+        info = r.xpending_range(STREAM, GROUP, min=msg_id, max=msg_id, count=1)
+        deliveries = int(info[0]["times_delivered"]) if info else 0
+        if deliveries > max_deliveries:
+            reason = f"max_deliveries_exceeded:{deliveries}"
+            try:  # keep raw a dict like other dead-letter entries
+                raw = json.loads(fields.get("raw", ""))
+            except json.JSONDecodeError:
+                raw = {"_unparsed": fields.get("raw")}
+            r.hset(DEAD, msg_id, json.dumps({"reasons": [reason], "raw": raw}))
+            r.hincrby(STATS + me, "poison", 1)
+            r.xack(STREAM, GROUP, msg_id)
+            log.error("%s dead-lettered poison message %s (%s)", me, msg_id, reason)
+        else:
+            keep.append((msg_id, fields))
+    return keep
 
 
 def handle(r: redis.Redis, me: str, msg_id: str, fields: dict, model, meta) -> None:
