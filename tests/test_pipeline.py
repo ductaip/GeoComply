@@ -124,3 +124,39 @@ def test_run_exits_nonzero_when_model_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_DIR", str(tmp_path))
     monkeypatch.setenv("OUT_DIR", str(tmp_path / "out"))
     assert run.main() == 2
+
+
+def test_producer_failure_mid_stream_ends_run_with_partial_outputs(tmp_path, monkeypatch):
+    """Producer raises after N records: scorer must finish (not hang), score those N,
+    record the error in metrics and exit non-zero."""
+    import json
+    from geo_risk import producer, run
+
+    n_ok = 20
+    with open(STREAM) as src, open(tmp_path / "in.csv", "w") as dst:
+        dst.writelines(line for _, line in zip(range(51), src))  # header + 50 rows
+
+    real_parse_ts, calls = producer.parse_ts, {"n": 0}
+
+    def failing_parse_ts(raw):
+        calls["n"] += 1
+        if calls["n"] > n_ok:
+            raise OSError("simulated source failure")
+        return real_parse_ts(raw)
+
+    monkeypatch.setattr(producer, "parse_ts", failing_parse_ts)
+    monkeypatch.setenv("INPUT_PATH", str(tmp_path / "in.csv"))
+    monkeypatch.setenv("OUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("REPLAY_SPEED", "0")
+
+    result = {}
+    t = threading.Thread(target=lambda: result.update(code=run.main()), daemon=True)
+    t.start()
+    t.join(timeout=30)
+    assert not t.is_alive(), "scorer hung after producer failure"
+
+    assert result["code"] == 1
+    metrics = json.loads((tmp_path / "out" / "metrics.json").read_text())
+    assert metrics["received"] == metrics["scored"] == n_ok
+    assert "simulated source failure" in metrics["producer_error"]
+    assert len((tmp_path / "out" / "scores.csv").read_text().splitlines()) == n_ok + 1

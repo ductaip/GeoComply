@@ -12,7 +12,8 @@ Outputs in OUT_DIR:
   dead_letter.jsonl  rejected records (not scored): raw record + reason
   metrics.json       counts, queue_wait_ms / score_ms percentiles, throughput, max queue depth
 
-Exit codes: 0 ok, 2 model could not be loaded/verified (fail fast).
+Exit codes: 0 ok, 1 producer failed mid-stream (outputs cover the records received),
+            2 model could not be loaded/verified (fail fast).
 """
 
 from __future__ import annotations
@@ -60,7 +61,16 @@ def main() -> int:
     speed = replay_speed(rows)
     log.info("replaying %d records at speed %.0fx (0 = unthrottled)", len(rows), speed)
     broker = make_broker(os.environ.get("BROKER", "local"))
-    producer = threading.Thread(target=replay, args=(rows, broker, speed), daemon=True)
+    producer_error: list[str] = []
+
+    def produce() -> None:
+        try:
+            replay(rows, broker, speed)
+        except Exception as e:  # recorded, then reported via exit code after outputs are written
+            log.exception("producer failed")
+            producer_error.append(f"{type(e).__name__}: {e}")
+
+    producer = threading.Thread(target=produce, daemon=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     counts = {"received": 0, "scored": 0, "degraded": 0, "rejected": 0, "duplicates": 0}
@@ -112,9 +122,13 @@ def main() -> int:
         "queue_capacity": broker.capacity,
         "replay_speed": round(speed, 1),
         "model_version": meta["model_version"],
+        "producer_error": producer_error[0] if producer_error else None,
     }
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     log.info("done %s", json.dumps(metrics))
+    if producer_error:
+        log.error("producer failed after %d records; outputs cover only those", counts["received"])
+        return 1
     return 0
 
 

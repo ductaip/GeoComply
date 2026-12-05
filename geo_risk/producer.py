@@ -36,17 +36,24 @@ def read_rows(path: str) -> list[dict]:
 def replay(rows: list[dict], broker, speed: float = 0.0) -> int:
     """Publish every row; return the count. A bad timestamp never stops the replay.
 
+    An unexpected error still propagates to the caller, but only after the
+    stream has been closed.
+
     broker.publish blocks when the queue is full, so a slow scorer slows the
     producer down (back-pressure) and nothing is dropped.
     """
     sent, prev_ts = 0, None
-    for row in rows:
-        ts = parse_ts(row.get("event_ts"))
-        if speed > 0 and ts and prev_ts:
-            time.sleep(max(0.0, (ts - prev_ts).total_seconds()) / speed)
-        prev_ts = ts or prev_ts
-        broker.publish({"raw": row, "enqueued_at": time.perf_counter()})
-        sent += 1
-    broker.close()
-    log.info("producer done: %d records published", sent)
+    try:
+        for row in rows:
+            ts = parse_ts(row.get("event_ts"))
+            if speed > 0 and ts and prev_ts:
+                time.sleep(max(0.0, (ts - prev_ts).total_seconds()) / speed)
+            prev_ts = ts or prev_ts
+            broker.publish({"raw": row, "enqueued_at": time.perf_counter()})
+            sent += 1
+    finally:
+        # Always signal end of stream, even if the loop raised: otherwise the
+        # scorer would block on the queue forever.
+        broker.close()
+        log.info("producer stopped: %d records published", sent)
     return sent
