@@ -1,46 +1,45 @@
 # Session risk scoring — train once, score a stream
 
+[![ci](https://github.com/ductaip/GeoComply/actions/workflows/ci.yml/badge.svg)](https://github.com/ductaip/GeoComply/actions/workflows/ci.yml)
+
+**TL;DR**
+- A logistic regression on features engineered from the four raw columns (`sensor_payload`, `granted_permissions`, `client_ua`, `event_ts`), evaluated with CV grouped by account because every stream account is new.
+- A streaming scorer that replays `stream_sessions.csv` through a bounded queue, scores the 8 malformed records as `degraded` instead of dropping them, and refuses to start if the model's sha256 does not match.
+- `make setup && make run && make inspect` on a machine with only `make` + `curl`; CI runs the same steps on a bare runner.
+- Finding 1: 90% of positives (583/646) sit in 6 "ring" accounts. Overall AP 0.906 is mostly those accounts; on ordinary accounts AP is 0.111.
+- Finding 2: `noise_a` and the UA version identify the account, so they only look useful under random CV. Both are excluded.
+
+---
+
 ## How to run
 
 Built and tested with **Python 3.11** (installed for you by `make setup` via
-[uv](https://docs.astral.sh/uv/)), on Ubuntu 24.04.
+[uv](https://docs.astral.sh/uv/)) on Ubuntu 24.04.
 
-**Prerequisites:** `make`, and `curl` or `wget` (to download uv). Nothing else —
-no Python, no Docker, no services. On a bare Ubuntu/Debian:
+**Prerequisites:** `make`, and `curl` or `wget` (to download uv). No Python,
+Docker or services needed. On a bare Ubuntu/Debian:
 
 ```sh
 apt-get update && apt-get install -y make curl git
 ```
 
-**Commands, in order, from a fresh checkout:**
+**From a fresh checkout, in order:**
 
 ```sh
-git clone <this repo> && cd <repo>
-make setup     # installs uv into ./.tools, then Python 3.11 + pinned deps from uv.lock (~1 min)
-make test      # unit tests: parsers, the 8 broken stream records, reject path, parity, fail-fast
-make run       # replays data/stream_sessions.csv through the scorer in ~60 s
+git clone https://github.com/ductaip/GeoComply.git && cd GeoComply
+make setup     # uv into ./.tools, then Python 3.11 + pinned deps from uv.lock (~1 min)
+make test      # 40 tests: parsers, the 8 broken stream records, reject path, parity, fail-fast
+make run       # replays data/stream_sessions.csv through the scorer (~65 s by default)
 make inspect   # summary of out/: counts, quarantined/rejected records, latency, top risks
 ```
 
-`make run REPLAY_SPEED=0` replays as fast as possible (~15 s). The model is
-already committed in `models/`; `make train` (optional, ~1 min) rebuilds it and
-`reports/cv_report.md`.
+`make run REPLAY_SPEED=0` replays unthrottled (9–13 s in my runs). The model
+is committed in `models/`; `make train` (optional, ~35 s on my machine) rebuilds it
+and `reports/cv_report.md`.
 
-**Configuration** (environment variables, defaults shown):
-
-| var | default | meaning |
-|---|---|---|
-| `BROKER` | `local` | in-process bounded queue (the only implemented broker) |
-| `INPUT_PATH` | `data/stream_sessions.csv` | stream to replay |
-| `MODEL_DIR` | `models` | `model.joblib` + `model_meta.json` |
-| `OUT_DIR` | `out` | output directory |
-| `REPLAY_SECONDS` | `60` | squeeze the stream's 60-day event_ts span into this many seconds |
-| `REPLAY_SPEED` | unset | explicit speed factor; overrides `REPLAY_SECONDS`; `0` = unthrottled |
-| `QUEUE_MAXSIZE` | `1000` | queue capacity; producer blocks when full (back-pressure) |
-| `TRAIN_PATH` | `data/sessions_train.csv` | used by `make train` |
-
-**What you should see:** `make run` logs one warning per degraded record and ends
-with `done {...}`; then `make inspect` prints:
+**What you should see** — `make run` logs one `degraded` warning per malformed
+record and ends with `done {...}`; `make inspect` then prints
+(from [docs/CLEAN_RUN.md](docs/CLEAN_RUN.md), a fresh clone in a bare `ubuntu:24.04` container):
 
 ```
 scores.csv         rows=4430  unique session_id=4430
@@ -77,10 +76,224 @@ session_id  risk_score decision  degraded
   h_003623    0.999999   review     False
 ```
 
-(From the clean-run in [docs/CLEAN_RUN.md](docs/CLEAN_RUN.md); timings vary by machine.)
+Outputs in `out/`:
 
-Outputs in `out/`: `scores.csv` (session_id, risk_score, decision, degraded,
-issues, model_version, score_ms), `quarantine.jsonl` (scored but degraded,
-with reasons), `dead_letter.jsonl` (rejected, not scored), `metrics.json`.
-If the model artifact is missing or its sha256 does not match, `make run`
-exits with code 2 and a `FATAL:` message instead of scoring.
+| file | content |
+|---|---|
+| `scores.csv` | `session_id, risk_score, decision, degraded, issues, model_version, score_ms` — one row per scored session |
+| `quarantine.jsonl` | sessions that were scored but degraded: raw record + reasons |
+| `dead_letter.jsonl` | sessions rejected and not scored: raw record + reason |
+| `metrics.json` | counts, `score_ms` and `queue_wait_ms` percentiles, throughput, max queue depth |
+
+**Configuration** (environment variables; defaults in the Makefile):
+
+| var | default | meaning |
+|---|---|---|
+| `BROKER` | `local` | in-process bounded queue (the only implemented broker) |
+| `INPUT_PATH` | `data/stream_sessions.csv` | stream to replay |
+| `MODEL_DIR` | `models` | `model.joblib` + `model_meta.json` |
+| `OUT_DIR` | `out` | output directory |
+| `REPLAY_SECONDS` | `60` | squeeze the stream's 60-day `event_ts` span into this many seconds (~86,000x) |
+| `REPLAY_SPEED` | unset | explicit speed factor, overrides `REPLAY_SECONDS`; `0` = unthrottled |
+| `QUEUE_MAXSIZE` | `1000` | queue capacity; the producer blocks when it is full |
+| `TRAIN_PATH` | `data/sessions_train.csv` | used by `make train` |
+
+**Assumptions.**
+- Stream accounts are unseen accounts: train has 140 accounts, the stream 40, overlap 0.
+- `hour_of_day` is unreliable. It disagrees with the hour of `event_ts` on 96.0% of rows, so the hour comes from `event_ts`.
+- The alert threshold represents a review budget; I picked precision ≥ 0.80 on out-of-fold scores. <!-- TAI: viết lại -->
+
+---
+
+## The model
+
+All numbers in this section come from [reports/cv_report.md](reports/cv_report.md), written by `make train`.
+
+### Raw columns → features (`geo_risk/features.py`)
+
+One function, `featurize(record)`, is used by both training and the stream
+scorer, and a test checks both paths produce identical vectors and scores.
+
+| raw column | features | why |
+|---|---|---|
+| `sensor_payload` (JSON) | sensor count, total samples, mean / min variance, mean \|mean\|, one presence bit per sensor (8) | fewer reporting sensors and flat readings are what emulated devices produce <!-- TAI: viết lại --> |
+| `granted_permissions` | count + one bit per permission (10) | a permission set is a fingerprint of how the app is used |
+| `client_ua` | which of 3 formats, parse-failed flag, os / channel mismatch vs the columns | 3 formats normalised to one shape; a mismatch would mean a tampered client. The version is parsed but **not** used (below) |
+| `event_ts` | hour as sin/cos, weekend flag | cyclic so 23h and 0h are neighbours |
+| 11 numeric columns | as-is, median-imputed + missing flags | `handshake_ms`, `sensor_consistency` etc. carry most of the signal |
+| 3 categoricals | one-hot over a fixed vocabulary | unseen values get no bit instead of an error |
+
+A damaged field becomes NaN plus an issue code, never an exception. That is
+what lets the scorer keep going (see the pipeline section).
+
+### Excluded columns, with evidence
+
+| column | evidence (from the report) | decision |
+|---|---|---|
+| `account_id` | train 140 accounts, stream 40, overlap 0 | not a feature; it is the CV group |
+| `noise_a/b/c` | within-account std of `noise_a` 0.446 vs global 1.786; `noise_*` alone: AP 0.057 under random CV vs 0.045 under group CV (base rate 0.042) | account fingerprint, no signal for new accounts → dropped |
+| UA version | 140/140 accounts use exactly one version | account proxy → parsed, not used |
+| `hour_of_day` | disagrees with `event_ts` hour on 96.0% of rows | replaced by hour from `event_ts` |
+
+Tests assert none of these columns can change the feature vector.
+
+### Evaluation: StratifiedGroupKFold(5) by account
+
+<!-- TAI: viết lại -->
+The stream only contains accounts the model has never seen, so the folds are
+split by account: a random split would let the model recognise accounts
+(that is how `noise_a` looks useful). Stratifying helps but **cannot balance
+the folds**, because positives are concentrated in a few large accounts and an
+account cannot be split:
+
+| CV | positives per test fold |
+|---|---|
+| GroupKFold | [142, 6, 208, 91, 199] |
+| StratifiedGroupKFold | [299, 143, 101, 90, 13] |
+
+| fold | positives | AP (LR) |
+|---|---|---|
+| 1 | 299 | 0.966 |
+| 2 | 143 | 0.909 |
+| 3 | 101 | 0.856 |
+| 4 | 90 | 0.915 |
+| 5 | 13 | 0.175 |
+
+The fold that drew no ring account has AP 0.175. That swing is the main result, not noise.
+
+### Ablation (each raw column added in turn, LR, out-of-fold)
+
+"Ring" = the 6 accounts with ≥50% positive sessions (583 of 646 positives).
+
+| features | n | AP | AP ring | AP non-ring | ROC-AUC |
+|---|---|---|---|---|---|
+| numeric + categorical columns only | 21 | 0.869 | 0.977 | 0.056 | 0.976 |
+| + sensor_payload | 34 | 0.909 | 0.991 | 0.110 | 0.984 |
+| + granted_permissions | 45 | 0.911 | 0.990 | 0.130 | 0.984 |
+| + client_ua | 51 | 0.911 | 0.990 | 0.130 | 0.984 |
+| + event_ts (= final) | 54 | 0.906 | 0.989 | 0.111 | 0.984 |
+
+- The payload features matter most: AP on non-ring accounts goes from 0.056 to 0.110.
+- `client_ua` adds nothing measurable: the UA always agrees with the os/channel columns in this data. The mismatch flags are there for the stream.
+- `event_ts` features cost 0.005 AP (0.019 on non-ring). I kept them: the drop is far smaller than the fold-to-fold swing, and the assignment asks for the timestamp to be used, but I would not defend them strongly. <!-- TAI: viết lại -->
+- One untuned comparison: HistGradientBoosting AP 0.892 (ring 0.985, non-ring 0.083) vs LR 0.906. LR stays: simpler, explainable, ~2 ms per session.
+
+### Threshold and what it means per segment
+
+Threshold 0.8871 = lowest out-of-fold threshold with precision ≥ 0.80. At that threshold:
+
+| segment | sessions | positives | alerts | TP | precision | recall |
+|---|---|---|---|---|---|---|
+| all | 15368 | 646 | 691 | 553 | 0.800 | 0.856 |
+| ring | 654 | 583 | 561 | 541 | 0.964 | 0.928 |
+| non-ring | 14714 | 63 | 130 | 12 | 0.092 | 0.190 |
+
+On the stream it flags 238 of 4430 sessions as `review`.
+
+### Expected performance on unseen accounts
+
+<!-- TAI: viết lại -->
+It depends almost entirely on how much of the incoming traffic comes from
+ring-like accounts:
+- **Ring-like accounts:** expect about AP 0.99, precision 0.96 and recall 0.93 at the threshold.
+- **Ordinary accounts with occasional suspicious sessions:** expect about AP 0.11 (base rate 0.0043). At the threshold, 9% of alerts are correct and 19% of those positives are caught.
+- **The headline AP 0.906** describes the training mix (6 ring accounts out of 140). It will not hold if the stream's mix differs.
+
+### What I am least confident about
+
+<!-- TAI: viết lại -->
+- **Non-ring precision 0.092.** For ordinary accounts the model mostly raises false alarms. 63 positives spread over 48 accounts is too little to learn that population.
+- **Only 54 of 140 accounts have any positive**, and 6 of them hold 90% of the positives. Every metric is effectively an estimate from about 6 groups.
+- **Label-0 sessions inside ring accounts look like positives:**
+
+  | group | sessions | median handshake_ms | median sensor_consistency |
+  |---|---|---|---|
+  | ring, label 1 | 583 | 228.2 | 0.152 |
+  | ring, label 0 | 71 | 155.6 | 0.352 |
+  | non-ring, label 0 | 14651 | 57.8 | 0.860 |
+
+  Either the labels are noisy or the behaviour is account-level. The model cannot tell which.
+- **The threshold was chosen on out-of-fold scores dominated by ring accounts.** It is the right number for the training mix, not necessarily for the stream.
+
+---
+
+## The pipeline
+
+```
+data/stream_sessions.csv
+   │  producer thread: replay in file (= event_ts) order,
+   │  sleeping the real gap / speed  (REPLAY_SECONDS / REPLAY_SPEED)
+   ▼
+LocalBroker  ── bounded queue (QUEUE_MAXSIZE=1000); full ⇒ producer blocks
+   │
+   ▼
+scorer (main thread)                       model_io.load_model() at start:
+   ├─ validate: session_id? CSV shape?      file exists, sha256 == meta,
+   │     └─ no ─▶ out/dead_letter.jsonl     sklearn version, feature list
+   ├─ featurize(raw) → (features, issues)   └─ any mismatch ⇒ exit 2
+   ├─ model.predict_proba
+   ├─▶ out/scores.csv  (idempotent on session_id)
+   ├─▶ out/quarantine.jsonl  if issues (scored, degraded=true)
+   └─▶ out/metrics.json + progress log every 500 records
+```
+
+### Why this design
+
+<!-- TAI: viết lại -->
+- **A bounded in-process queue, not Kafka or Redis.** The assignment says to assume only a shell, `make` and internet. An in-process queue runs anywhere with no service to start, and it is the part I could fully test in the time available. It still has the properties that matter: a producer decoupled from the consumer, back-pressure, lag that can be measured (queue depth), and per-record isolation of failures.
+- **Traded away:** durability (a crash loses whatever is in the queue), more than one consumer, and replay from an offset.
+- **The broker sits behind `publish` / `consume`**, so a networked broker can replace it without touching the scorer.
+- **Stateless scorer, one session at a time.** I did not build account-history features (sessions so far, time since last session), so the worker needs no state; with them it would need a per-account store. Scoring one session at a time keeps latency per session (`score_ms` p50 2.776 ms, p95 5.323 ms in the clean run).
+
+### At 100x volume
+
+<!-- TAI: viết lại -->
+- **Transport:** Kafka (or Redis Streams at moderate scale), partitioned by `account_id`, with a consumer group of N scorers.
+- **Inference:** micro-batches of `predict_proba` (100–1000 rows) instead of one call per session.
+- **Delivery:** at-least-once, acknowledging only after the sink write, with the sink an upsert keyed by `session_id` so redelivery is harmless.
+- **Sinks and monitoring:** a database or topic sink instead of CSV, and the dead-letter and quarantine data as their own topics. A schema registry for the input, plus Prometheus metrics and an alert on consumer lag.
+
+### How the model gets into the pipeline
+
+1. **Training:** `make train` fits on all training data and writes `models/model.joblib` and `models/model_meta.json`. The meta file holds `model_sha256`, `train_data_sha256`, `trained_at`, the sklearn version, the feature list, the threshold and the CV metrics. Both files are committed.
+2. **Versioning:** `model_version` is `model_sha256[:12]` (`dbe854b9b596`), so the version names the exact bytes being served. Every output row carries it.
+3. **At startup:** the scorer recomputes the sha256 and checks the sklearn version and the feature list against `featurize()`. Any mismatch stops it before it scores anything.
+
+### Behaviour under failure
+
+| situation | behaviour | evidence |
+|---|---|---|
+| Malformed field (truncated JSON ×2, missing `event_ts` ×2, `handshake_ms='N/A'` ×2, `retry_count='-'` ×2) | field → NaN → imputed; scored with `degraded=true`, raw record + reason in `quarantine.jsonl` | the 8 stream records are each tested; 8 lines in the clean run |
+| No `session_id`, wrong number of CSV fields, non-record message, any unexpected exception | rejected to `dead_letter.jsonl`, not scored, stream continues | synthetic tests (the real stream has none: 0 lines) |
+| Model missing, sha256 mismatch, feature list drift, sklearn mismatch | `FATAL: …` and exit code 2 before scoring | tests in `tests/test_pipeline.py` |
+| Consumer slower than the stream | queue fills to `QUEUE_MAXSIZE`, producer blocks; nothing is dropped, memory bounded | back-pressure test; unthrottled run reached depth 999/1000 |
+| Scorer crashes mid-stream | **local mode: queued, unscored records are lost** and the replay must be rerun; `scores.csv` has no duplicates within a run | known limitation; fixed by an acked broker (100x section) |
+
+<!-- TAI: viết lại --> Why score degraded records instead of dropping them:
+the remaining fields (`handshake_ms`, `sensor_consistency`) still carry most of
+the signal, and a tampered client is exactly the kind of session that sends
+broken payloads. One of the 8 (`h_001175`, missing timestamp) scores 1.000 and
+is in the top 10.
+
+### Measured (clean run, `ubuntu:24.04` container, default pacing)
+
+| metric | value |
+|---|---|
+| records received / scored / degraded / rejected / duplicates | 4430 / 4430 / 8 / 0 / 0 |
+| `score_ms` p50 / p95 / p99 / max | 2.776 / 5.323 / 7.261 / 16.346 |
+| `queue_wait_ms` p50 / p95 / p99 / max | 0.121 / 1.262 / 4.0 / 13.405 |
+| wall time / throughput | 62.954 s / 70.4 records/s (throughput is limited by the paced replay, not the scorer) |
+
+Unthrottled (`REPLAY_SPEED=0`, my machine) the scorer handled 491.5 records/s.
+
+---
+
+## Before production
+
+<!-- TAI: tự viết -->
+_TODO (Tai)._
+
+## Use of AI tools
+
+<!-- TAI: tự viết -->
+_TODO (Tai)._
