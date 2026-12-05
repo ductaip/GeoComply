@@ -10,3 +10,22 @@ jobs:
       - run: make test
       - run: make run REPLAY_SPEED=0
       - run: make inspect
+
+  redis-crash-demo:
+    # Separate job: the main job proves the no-Docker path; this one the Redis mode.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: make setup
+      - run: make demo-crash
+      - name: assert no session lost or duplicated after the crash
+        run: |
+          .venv/bin/python - <<'PY'
+          import json
+          m = json.load(open("out/metrics.json"))
+          print({k: m[k] for k in ("scored", "duplicates", "redelivered_claimed", "pending_unacked")})
+          assert m["scored"] == 4430 and m["duplicates"] == 0 and m["pending_unacked"] == 0
+          assert m["redelivered_claimed"] >= 1, "crash left nothing to claim"
+          PY
+      - if: always()
+        run: make redis-down
