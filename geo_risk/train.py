@@ -146,6 +146,26 @@ def fold_balance_table(X, y, groups) -> list[str]:
     return lines + [""]
 
 
+def ring_negatives_table(records, y, groups, rings) -> list[str]:
+    """Do label-0 sessions in ring accounts look like normal label-0 sessions?
+
+    If they look like the positives instead, the ring labels may be noisy or
+    the behaviour may be account-level rather than session-level.
+    """
+    df = pd.DataFrame(records)[["handshake_ms", "sensor_consistency"]].apply(
+        pd.to_numeric, errors="coerce")
+    is_ring = np.isin(groups, list(rings))
+    lines = ["## Label-0 sessions inside ring accounts", "",
+             "| group | sessions | median handshake_ms | median sensor_consistency |",
+             "|---|---|---|---|"]
+    for name, mask in [("ring, label 1", is_ring & (y == 1)), ("ring, label 0", is_ring & (y == 0)),
+                       ("non-ring, label 0", ~is_ring & (y == 0))]:
+        med = df[mask].median()
+        lines.append(f"| {name} | {mask.sum()} | {med['handshake_ms']:.1f} | "
+                     f"{med['sensor_consistency']:.3f} |")
+    return lines + [""]
+
+
 def split_metrics(y, scores, groups, rings) -> dict:
     is_ring = np.isin(groups, list(rings))
     out = {"ap": average_precision_score(y, scores), "roc_auc": roc_auc_score(y, scores)}
@@ -213,6 +233,7 @@ def main() -> None:
               f"{int(y[np.isin(groups, list(rings))].sum())}/{int(y.sum())} positives", ""]
     report += evidence_for_exclusions(records, y, groups, load_records(stream_path))
     report += fold_balance_table(X, y, groups)
+    report += ring_negatives_table(records, y, groups, rings)
     report += ablation_table(X, y, groups, rings)
 
     lr_oof = oof_scores(make_lr, X, y, groups, sgkf())
