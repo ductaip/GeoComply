@@ -48,9 +48,9 @@ decisions          {'allow': 4192, 'review': 238}
 degraded (scored)  8  -> quarantine.jsonl lines=8
 rejected (no score) dead_letter.jsonl lines=0
 received=4430 scored=4430 rejected=0 duplicates=0
-score_ms           {'p50': 2.776, 'p95': 5.323, 'p99': 7.261, 'max': 16.346}
-queue_wait_ms      {'p50': 0.121, 'p95': 1.262, 'p99': 4.0, 'max': 13.405}
-throughput         70.4 records/s over 62.954 s (replay speed 86322.1x), max queue depth 1/1000
+score_ms           {'p50': 2.65, 'p95': 5.927, 'p99': 8.521, 'max': 14.919}
+queue_wait_ms      {'p50': 0.143, 'p95': 0.302, 'p99': 0.537, 'max': 5.769}
+throughput         68.4 records/s over 64.764 s (replay speed 86322.1x), max queue depth 1/1000
 
 Quarantined (scored, degraded):
   h_001175  ['bad_timestamp']
@@ -265,7 +265,7 @@ make … export ──▶ out/scores.csv, quarantine.jsonl, dead_letter.jsonl, m
 - **A bounded in-process queue as the default, not Kafka or Redis.** The assignment says to assume only a shell, `make` and internet. An in-process queue needs no service, so it runs on any machine, and I could test all of it in the time I had. It still keeps the important parts: the producer and the scorer are separate, a full queue makes the producer wait, I can measure lag as queue depth, and one bad record cannot stop the others.
 - **What I gave up in local mode:** if the process crashes, the records in the queue are lost; there is only one consumer; and I cannot replay from an offset. The Redis mode adds these with one extra container. I kept it optional so the main path does not need Docker.
 - **The broker sits behind `publish` / `consume`**, so a networked broker can replace it without touching the scorer.
-- **Stateless scorer, one session at a time.** Two simple account-history features (`gap_s`, time since the account's previous session; `n_prior`, number of prior sessions) showed no signal (ROC-AUC 0.502 / 0.505, [report](reports/cv_report.md)), so the scorer is stateless. Behavioural account aggregates (e.g. an account's running mean of `handshake_ms` or `sensor_consistency` over its earlier sessions) were not tested; they are the first thing I would try for the weak non-ring segment, and would require per-account state in the stream. Scoring one session at a time keeps latency per session (`score_ms` p50 2.776 ms, p95 5.323 ms in the clean run).
+- **Stateless scorer, one session at a time.** Two simple account-history features (`gap_s`, time since the account's previous session; `n_prior`, number of prior sessions) showed no signal (ROC-AUC 0.502 / 0.505, [report](reports/cv_report.md)), so the scorer is stateless. Behavioural account aggregates (e.g. an account's running mean of `handshake_ms` or `sensor_consistency` over its earlier sessions) were not tested; they are the first thing I would try for the weak non-ring segment, and would require per-account state in the stream. Scoring one session at a time keeps latency per session (`score_ms` p50 2.65 ms, p95 5.927 ms in the clean run).
 
 ### At 100x volume
 
@@ -304,9 +304,9 @@ tampered client, so I do not want these sessions to disappear. One of the 8
 | metric | value |
 |---|---|
 | records received / scored / degraded / rejected / duplicates | 4430 / 4430 / 8 / 0 / 0 |
-| `score_ms` p50 / p95 / p99 / max | 2.776 / 5.323 / 7.261 / 16.346 |
-| `queue_wait_ms` p50 / p95 / p99 / max | 0.121 / 1.262 / 4.0 / 13.405 |
-| wall time / throughput | 62.954 s / 70.4 records/s (throughput is limited by the paced replay, not the scorer) |
+| `score_ms` p50 / p95 / p99 / max | 2.65 / 5.927 / 8.521 / 14.919 |
+| `queue_wait_ms` p50 / p95 / p99 / max | 0.143 / 0.302 / 0.537 / 5.769 |
+| wall time / throughput | 64.764 s / 68.4 records/s (throughput is limited by the paced replay, not the scorer) |
 
 Unthrottled (`REPLAY_SPEED=0`, my machine, one run) the scorer handled 397.5 records/s in 11.146 s, and the queue reached depth 999/1000.
 
