@@ -129,7 +129,7 @@ scorer, and a test checks both paths produce identical vectors and scores.
 
 | raw column | features | why |
 |---|---|---|
-| `sensor_payload` (JSON) | sensor count, total samples, mean / min variance, mean \|mean\|, one presence bit per sensor (8) | fewer reporting sensors and flat readings are what emulated devices produce <!-- TAI: viết lại --> |
+| `sensor_payload` (JSON) | sensor count, total samples, mean / min variance, mean \|mean\|, one presence bit per sensor (8) | fewer reporting sensors and flat readings are what emulated devices produce. Positive rate falls with sensor count: 1 sensor 23.3% (7/30), 4 sensors 5.5%, 8 sensors 0.4% (1/258) ([report](reports/cv_report.md)) <!-- TAI: viết lại --> |
 | `granted_permissions` | count + one bit per permission (10) | a permission set is a fingerprint of how the app is used |
 | `client_ua` | which of 3 formats, parse-failed flag, os / channel mismatch vs the columns | 3 formats normalised to one shape; a mismatch would mean a tampered client. The version is parsed but **not** used (below) |
 | `event_ts` | hour as sin/cos, weekend flag | cyclic so 23h and 0h are neighbours |
