@@ -6,7 +6,7 @@
 - A logistic regression on features engineered from the four raw columns (`sensor_payload`, `granted_permissions`, `client_ua`, `event_ts`), evaluated with CV grouped by account because every stream account is new.
 - A streaming scorer that replays `stream_sessions.csv` through a bounded queue, scores the 8 malformed records as `degraded` instead of dropping them, and refuses to start if the model's sha256 does not match.
 - `make setup && make run && make inspect` on a machine with only `make` + `curl`; CI runs the same steps on a bare runner.
-- Finding 1: 90% of positives (583/646) sit in 6 "ring" accounts. Overall AP 0.906 is mostly those accounts; on ordinary accounts AP is 0.111.
+- Finding 1: 90.2% of positives (583/646) sit in 6 "ring" accounts. Overall AP 0.906 is mostly those accounts; on ordinary accounts AP is 0.111.
 - Optional Redis Streams mode (`make demo-crash`): kill a worker mid-batch and nothing is lost or duplicated. CI checks this.
 - Finding 2: `noise_a` and the UA version identify the account, so they only look useful under random CV. Both are excluded.
 
@@ -29,7 +29,7 @@ apt-get update && apt-get install -y make curl git
 ```sh
 git clone https://github.com/ductaip/GeoComply.git && cd GeoComply
 make setup     # uv into ./.tools, then Python 3.11 + pinned deps from uv.lock (~1 min)
-make test      # 40 tests: parsers, the 8 broken stream records, reject path, parity, fail-fast
+make test      # 43 tests (2 Redis tests skip without Redis): parsers, 8 broken records, reject path, parity, fail-fast
 make run       # replays data/stream_sessions.csv through the scorer (~65 s by default)
 make inspect   # summary of out/: counts, quarantined/rejected records, latency, top risks
 ```
@@ -115,7 +115,7 @@ make redis-down   # stop and remove the containers
 **Assumptions.**
 - Stream accounts are unseen accounts: train has 140 accounts, the stream 40, overlap 0.
 - `hour_of_day` is unreliable. It disagrees with the hour of `event_ts` on 96.0% of rows, so the hour comes from `event_ts`.
-- The alert threshold represents a review budget; I picked precision ≥ 0.80 on out-of-fold scores. <!-- TAI: viết lại -->
+- The threshold stands for a review budget. I do not know the real cost of a missed case or a false alarm, so I picked a simple rule: precision ≥ 0.80 on out-of-fold scores.
 
 ---
 
@@ -130,7 +130,7 @@ scorer, and a test checks both paths produce identical vectors and scores.
 
 | raw column | features | why |
 |---|---|---|
-| `sensor_payload` (JSON) | sensor count, total samples, mean / min variance, mean \|mean\|, one presence bit per sensor (8) | fewer reporting sensors and flat readings are what emulated devices produce. Positive rate falls with sensor count: 1 sensor 23.3% (7/30), 4 sensors 5.5%, 8 sensors 0.4% (1/258) ([report](reports/cv_report.md)) <!-- TAI: viết lại --> |
+| `sensor_payload` (JSON) | sensor count, total samples, mean / min variance, mean \|mean\|, one presence bit per sensor (8) | the fewer sensors a session reports, the more often it is suspicious: 1 sensor 23.33% (7/30), 4 sensors 5.54%, 8 sensors 0.39% (1/258) ([report](reports/cv_report.md)). My guess is that emulators and scripts report fewer sensors, but the data only shows the rate |
 | `granted_permissions` | count + one bit per permission (10) | a permission set is a fingerprint of how the app is used |
 | `client_ua` | which of 3 formats, parse-failed flag, os / channel mismatch vs the columns | 3 formats normalised to one shape; a mismatch would mean a tampered client. The version is parsed but **not** used (below) |
 | `event_ts` | hour as sin/cos, weekend flag | cyclic so 23h and 0h are neighbours |
@@ -149,16 +149,16 @@ what lets the scorer keep going (see the pipeline section).
 | UA version | 140/140 accounts use exactly one version | account proxy → parsed, not used |
 | `hour_of_day` | disagrees with `event_ts` hour on 96.0% of rows | replaced by hour from `event_ts` |
 
-Tests assert none of these columns can change the feature vector.
+Tests check that changing `noise_*`, `account_id` or `hour_of_day` does not change the feature vector, and that no version feature exists.
 
 ### Evaluation: StratifiedGroupKFold(5) by account
 
-<!-- TAI: viết lại -->
-The stream only contains accounts the model has never seen, so the folds are
-split by account: a random split would let the model recognise accounts
-(that is how `noise_a` looks useful). Stratifying helps but **cannot balance
-the folds**, because positives are concentrated in a few large accounts and an
-account cannot be split:
+Every account in the stream is new to the model. So I split the folds by
+account: all sessions of one account are in the same fold. With a random split
+the model can learn to recognise accounts, and that is the only reason
+`noise_a` looks useful. I also stratify by label, but this **cannot balance
+the folds**. Most positives sit in a few large accounts, and one account cannot
+be split across folds:
 
 | CV | positives per test fold |
 |---|---|
@@ -173,7 +173,7 @@ account cannot be split:
 | 4 | 90 | 0.915 |
 | 5 | 13 | 0.175 |
 
-The fold that drew no ring account has AP 0.175. That swing is the main result, not noise.
+The fold with only 13 positives has AP 0.175, while the others are between 0.856 and 0.966. I read this spread as a real result: the score depends on which accounts are in the fold.
 
 ### Ablation (each raw column added in turn, LR, out-of-fold)
 
@@ -189,8 +189,8 @@ The fold that drew no ring account has AP 0.175. That swing is the main result, 
 
 - The payload features matter most: AP on non-ring accounts goes from 0.056 to 0.110.
 - `client_ua` adds nothing measurable: the UA always agrees with the os/channel columns in this data. The mismatch flags are there for the stream.
-- `event_ts` features cost 0.005 AP (0.019 on non-ring). I kept them: the drop is far smaller than the fold-to-fold swing, and the assignment asks for the timestamp to be used, but I would not defend them strongly. <!-- TAI: viết lại -->
-- One untuned comparison: HistGradientBoosting AP 0.892 (ring 0.985, non-ring 0.083) vs LR 0.906. LR stays: simpler, explainable, ~2 ms per session.
+- The `event_ts` features lower AP by 0.005 (0.019 on non-ring). I kept them because the drop is much smaller than the difference between folds, and the assignment asks to use the timestamp. I am not sure they help.
+- One untuned comparison: HistGradientBoosting AP 0.892 (ring 0.985, non-ring 0.083) vs LR 0.906. I kept LR: it is simpler, easier to explain, and scores a session in under 3 ms at the median.
 
 ### Threshold and what it means per segment
 
@@ -206,18 +206,16 @@ On the stream it flags 238 of 4430 sessions as `review`.
 
 ### Expected performance on unseen accounts
 
-<!-- TAI: viết lại -->
-It depends almost entirely on how much of the incoming traffic comes from
-ring-like accounts:
-- **Ring-like accounts:** expect about AP 0.99, precision 0.96 and recall 0.93 at the threshold.
-- **Ordinary accounts with occasional suspicious sessions:** expect about AP 0.11 (base rate 0.0043). At the threshold, 9% of alerts are correct and 19% of those positives are caught.
-- **The headline AP 0.906** describes the training mix (6 ring accounts out of 140). It will not hold if the stream's mix differs.
+It depends mostly on how much of the new traffic comes from ring-like
+accounts:
+- **Ring-like accounts:** expect about AP 0.989, precision 0.964 and recall 0.928 at the threshold.
+- **Ordinary accounts with occasional suspicious sessions:** expect about AP 0.111 (base rate 0.0043). At the threshold, 9.2% of alerts are correct (precision 0.092) and 19.0% of those positives are caught (recall 0.190).
+- **The overall AP 0.906** comes from the training mix (6 ring accounts out of 140). If the stream has a different mix, the number will be different.
 
 ### What I am least confident about
 
-<!-- TAI: viết lại -->
-- **Non-ring precision 0.092.** For ordinary accounts the model mostly raises false alarms. 63 positives spread over 48 accounts is too little to learn that population.
-- **Only 54 of 140 accounts have any positive**, and 6 of them hold 90% of the positives. Every metric is effectively an estimate from about 6 groups.
+- **Non-ring precision 0.092.** On ordinary accounts most alerts are false alarms. There are only 63 positives there, spread over 48 accounts. I think that is too few to learn this group well.
+- **Only 54 of 140 accounts have any positive**, and 6 of them hold 90.2% of the positives (583/646). So most of my metrics really depend on about 6 accounts.
 - **Label-0 sessions inside ring accounts look like positives:**
 
   | group | sessions | median handshake_ms | median sensor_consistency |
@@ -226,8 +224,8 @@ ring-like accounts:
   | ring, label 0 | 71 | 155.6 | 0.352 |
   | non-ring, label 0 | 14651 | 57.8 | 0.860 |
 
-  Either the labels are noisy or the behaviour is account-level. The model cannot tell which.
-- **The threshold was chosen on out-of-fold scores dominated by ring accounts.** It is the right number for the training mix, not necessarily for the stream.
+  Maybe these labels are wrong, or maybe the behaviour belongs to the account and not to the session. I cannot tell which from this data.
+- **The threshold was chosen on out-of-fold scores that are mostly ring accounts.** It fits the training mix. It may not fit the stream.
 
 ---
 
@@ -264,15 +262,13 @@ make … export ──▶ out/scores.csv, quarantine.jsonl, dead_letter.jsonl, m
 
 ### Why this design
 
-<!-- TAI: viết lại -->
-- **A bounded in-process queue, not Kafka or Redis.** The assignment says to assume only a shell, `make` and internet. An in-process queue runs anywhere with no service to start, and it is the part I could fully test in the time available. It still has the properties that matter: a producer decoupled from the consumer, back-pressure, lag that can be measured (queue depth), and per-record isolation of failures.
-- **Traded away in local mode:** durability (a crash loses whatever is in the queue), more than one consumer, and replay from an offset. The Redis mode adds these with one container. It stays optional so the required path needs no Docker. <!-- TAI: viết lại -->
+- **A bounded in-process queue as the default, not Kafka or Redis.** The assignment says to assume only a shell, `make` and internet. An in-process queue needs no service, so it runs on any machine, and I could test all of it in the time I had. It still keeps the important parts: the producer and the scorer are separate, a full queue makes the producer wait, I can measure lag as queue depth, and one bad record cannot stop the others.
+- **What I gave up in local mode:** if the process crashes, the records in the queue are lost; there is only one consumer; and I cannot replay from an offset. The Redis mode adds these with one extra container. I kept it optional so the main path does not need Docker.
 - **The broker sits behind `publish` / `consume`**, so a networked broker can replace it without touching the scorer.
 - **Stateless scorer, one session at a time.** Two simple account-history features (`gap_s`, time since the account's previous session; `n_prior`, number of prior sessions) showed no signal (ROC-AUC 0.502 / 0.505, [report](reports/cv_report.md)), so the scorer is stateless. Behavioural account aggregates (e.g. an account's running mean of `handshake_ms` or `sensor_consistency` over its earlier sessions) were not tested; they are the first thing I would try for the weak non-ring segment, and would require per-account state in the stream. Scoring one session at a time keeps latency per session (`score_ms` p50 2.776 ms, p95 5.323 ms in the clean run).
 
 ### At 100x volume
 
-<!-- TAI: viết lại -->
 - **Transport:** Kafka (or Redis Streams at moderate scale), partitioned by `account_id`, with a consumer group of N scorers.
 - **Inference:** micro-batches of `predict_proba` (100–1000 rows) instead of one call per session.
 - **Delivery:** at-least-once, acknowledging only after the sink write, with the sink an upsert keyed by `session_id` so redelivery is harmless.
@@ -297,11 +293,11 @@ make … export ──▶ out/scores.csv, quarantine.jsonl, dead_letter.jsonl, m
 | Scorer crashes mid-stream (Redis mode) | its unacked messages stay pending; another worker claims them after `CLAIM_IDLE_MS`; the sink is a hash keyed by `session_id`, so a message that was written but not acked is rewritten, not duplicated | `make demo-crash`, asserted in CI: 4430 scored, 0 duplicates, 0 pending, ≥1 claimed |
 | Poison message: a record that kills every worker that claims it (Redis mode) | when a claimed message's delivery count exceeds `MAX_DELIVERIES` (default 3), it goes to the dead letter as `max_deliveries_exceeded` and is acked, not scored; counted as `poison` per worker | `tests/test_redis_mode.py::test_poison_message_goes_to_dead_letter_and_is_acked` (real Redis, CI redis job) |
 
-<!-- TAI: viết lại --> Why score degraded records instead of dropping them:
-the remaining fields (`handshake_ms`, `sensor_consistency`) still carry most of
-the signal, and a tampered client is exactly the kind of session that sends
-broken payloads. One of the 8 (`h_001175`, missing timestamp) scores 1.000 and
-is in the top 10.
+Why I score degraded records instead of dropping them: one broken field does
+not make the other fields useless, and the ablation shows that the numeric and
+categorical columns alone already reach AP 0.869. Also, a broken payload can be a sign of a
+tampered client, so I do not want these sessions to disappear. One of the 8
+(`h_001175`, missing timestamp) scores 1.000 and is in the top 10.
 
 ### Measured (clean run, `ubuntu:24.04` container, default pacing)
 
@@ -312,7 +308,7 @@ is in the top 10.
 | `queue_wait_ms` p50 / p95 / p99 / max | 0.121 / 1.262 / 4.0 / 13.405 |
 | wall time / throughput | 62.954 s / 70.4 records/s (throughput is limited by the paced replay, not the scorer) |
 
-Unthrottled (`REPLAY_SPEED=0`, my machine) the scorer handled 491.5 records/s.
+Unthrottled (`REPLAY_SPEED=0`, my machine, one run) the scorer handled 397.5 records/s in 11.146 s, and the queue reached depth 999/1000.
 
 Redis mode, `make demo-crash` (CI run [47518596290](https://github.com/ductaip/GeoComply/actions/runs/47518596290)):
 scorer-1 scored 383 sessions and was killed; scorer-2 claimed its 7 unacked messages and scored 4047.
@@ -323,10 +319,25 @@ Scores after the crash are identical to local mode: CI compares all 4430 session
 
 ## Before production
 
-<!-- TAI: tự viết -->
-_TODO (Tai)._
+- **Drift monitoring:** PSI per feature and the score distribution, plus the rates of degraded and dead-letter records and consumer lag, with alerts.
+- **Delayed labels:** when labels arrive, measure the model again on real traffic (split ring / non-ring) and retrain only through a reviewed process.
+- **Model registry and rollout:** register each model with its sha256 and metrics, run it in shadow mode first, then canary, then full traffic.
+- **Threshold by cost and segment:** set the threshold from the real cost of misses and false alarms, per segment, and have operations approve it.
+- **Behavioural account aggregates** for the weak non-ring group (e.g. an account's running mean of `handshake_ms`); this needs per-account state in the stream.
+- **Durable broker and real sink:** Kafka or Redis with persistence, and an idempotent database sink keyed by `session_id` instead of CSV files.
+- **Data protection:** limit who can read device data and set a retention period for raw payloads in quarantine and dead letter.
+- **Load test** at the expected peak volume, including slow consumers and broker restarts.
 
 ## Use of AI tools
 
-<!-- TAI: tự viết -->
-_TODO (Tai)._
+I used Claude (in Claude Code) for most of the code, the tests and the first
+draft of this README, working from a plan I wrote. I set the requirements and
+made the main decisions: split folds by account, drop `noise_*` and the UA
+version after seeing the numbers, report ring and non-ring separately, score
+degraded records instead of dropping them, use a local queue by default with
+Redis as an option, and keep the threshold while stating the non-ring weakness
+openly. I also asked for the two liveness fixes (producer failure and poison
+messages) after reviewing the pipeline. One rule I gave was that every number
+in this README must be printed by code in the repo; before submitting, each
+number was checked against those outputs. I reviewed the diffs and can explain every part of the
+code.
