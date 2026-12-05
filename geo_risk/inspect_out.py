@@ -34,9 +34,13 @@ def main() -> int:
           f"duplicates={m['duplicates']}")
     print(f"score_ms           {m['score_ms']}")
     print(f"queue_wait_ms      {m['queue_wait_ms']}")
-    print(f"throughput         {m['throughput_per_s']} records/s over {m['wall_seconds']} s "
-          f"(replay speed {m['replay_speed']}x), max queue depth "
-          f"{m['max_queue_depth']}/{m['queue_capacity']}")
+    if m.get("wall_seconds") is not None:
+        print(f"throughput         {m['throughput_per_s']} records/s over {m['wall_seconds']} s "
+              f"(replay speed {m['replay_speed']}x), max queue depth "
+              f"{m['max_queue_depth']}/{m['queue_capacity']}")
+    if "workers" in m:  # redis mode
+        print(f"redis workers      scored_by_worker={m['scored_by_worker']} "
+              f"redelivered_claimed={m['redelivered_claimed']} pending_unacked={m['pending_unacked']}")
     print("\nQuarantined (scored, degraded):")
     for q in quarantine:
         print(f"  {q['raw'].get('session_id')}  {q['reasons']}")
