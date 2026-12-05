@@ -14,7 +14,7 @@ export REPLAY_SECONDS ?= 60
 
 export REDIS_PORT ?= 6379
 export REDIS_URL ?= redis://localhost:$(REDIS_PORT)/0
-export CRASH_AFTER ?= 20
+export CRASH_AFTER ?= 300
 COMPOSE := docker compose
 
 .PHONY: setup test train run inspect clean run-redis demo-crash redis-down
@@ -49,16 +49,18 @@ redis-up: # build the image, start a fresh Redis
 	$(COMPOSE) exec -T redis redis-cli FLUSHDB
 
 run-redis: redis-up ## producer + 2 scorer workers on Redis Streams, then export to out/
-	$(COMPOSE) up -d producer scorer-1 scorer-2
+	$(COMPOSE) up -d --force-recreate producer scorer-1 scorer-2
 	$(COMPOSE) wait scorer-1 scorer-2
 	$(PY) -m geo_risk.redis_mode export
 	$(PY) -m geo_risk.inspect_out
 
-demo-crash: redis-up ## SIGKILL scorer-1 mid-stream; scorer-2 must claim its pending messages
-	$(COMPOSE) up -d producer scorer-1 scorer-2
-	sleep $(CRASH_AFTER)
+demo-crash: redis-up ## scorer-1 is SIGKILLed mid-batch; scorer-2 must claim its unacked messages
+	REPLAY_SPEED=0 $(COMPOSE) up -d --force-recreate producer scorer-1
+	@until [ "$$($(COMPOSE) exec -T redis redis-cli HGET stats:scorer-1 processed)" -ge $(CRASH_AFTER) ] 2>/dev/null; \
+	  do sleep 0.2; done
 	$(COMPOSE) kill -s SIGKILL scorer-1
-	@echo ">>> scorer-1 killed after $(CRASH_AFTER)s; waiting for scorer-2 to drain the stream"
+	@echo ">>> scorer-1 killed mid-batch after >= $(CRASH_AFTER) records; starting scorer-2"
+	$(COMPOSE) up -d --no-deps --force-recreate scorer-2
 	$(COMPOSE) wait scorer-2
 	$(COMPOSE) logs scorer-2 | grep -E "claimed|exiting" || true
 	$(PY) -m geo_risk.redis_mode export
