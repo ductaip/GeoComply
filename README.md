@@ -331,13 +331,12 @@ Scores after the crash are identical to local mode: CI compares all 4430 session
 ## Use of AI tools
 
 I used Claude (in Claude Code) for most of the code, the tests and the first
-draft of this README, working from a plan I wrote. I set the requirements and
+draft of this README, working from a plan I developed with an AI assistant and adjusted as results came in. I set the requirements and
 made the main decisions: split folds by account, drop `noise_*` and the UA
 version after seeing the numbers, report ring and non-ring separately, score
 degraded records instead of dropping them, use a local queue by default with
 Redis as an option, and keep the threshold while stating the non-ring weakness
-openly. I also asked for the two liveness fixes (producer failure and poison
-messages) after reviewing the pipeline. One rule I gave was that every number
+openly. After an AI-assisted review of the pipeline, I had two liveness bugs fixed (producer failure and poison messages), each with a test. One rule I gave was that every number
 in this README must be printed by code in the repo; before submitting, each
 number was checked against those outputs. I reviewed the diffs and can explain every part of the
 code.
