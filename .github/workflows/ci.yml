@@ -5,7 +5,7 @@ jobs:
     # No setup-python on purpose: proves `make setup` bootstraps uv + Python 3.11 itself.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: make setup
       - run: make test
       - run: make run REPLAY_SPEED=0
