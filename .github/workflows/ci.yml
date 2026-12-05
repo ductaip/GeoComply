@@ -27,5 +27,18 @@ jobs:
           assert m["scored"] == 4430 and m["duplicates"] == 0 and m["pending_unacked"] == 0
           assert m["redelivered_claimed"] >= 1, "crash left nothing to claim"
           PY
+      - run: make run REPLAY_SPEED=0 OUT_DIR=out_local
+      - name: assert redis (with crash) scores equal local scores per session_id
+        run: |
+          .venv/bin/python - <<'PY'
+          import numpy as np, pandas as pd
+          r = pd.read_csv("out/scores.csv").set_index("session_id").sort_index()
+          l = pd.read_csv("out_local/scores.csv").set_index("session_id").sort_index()
+          assert r.index.equals(l.index), "different session_id sets"
+          diff = np.abs(r.risk_score - l.risk_score).max()
+          print(f"sessions {len(r)}, max |risk diff| {diff}")
+          assert diff <= 1e-9
+          assert (r.decision == l.decision).all() and (r.degraded == l.degraded).all()
+          PY
       - if: always()
         run: make redis-down
