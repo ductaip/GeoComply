@@ -30,7 +30,7 @@ from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, Stratified
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from geo_risk.features import FEATURE_NAMES, featurize, parse_ts, parse_ua
+from geo_risk.features import FEATURE_NAMES, SENSORS, featurize, parse_payload, parse_ts, parse_ua
 
 SEED = 42
 N_SPLITS = 5
@@ -166,6 +166,25 @@ def ring_negatives_table(records, y, groups, rings) -> list[str]:
     return lines + [""]
 
 
+def sensor_rate_tables(records, y) -> list[str]:
+    """Positive rate by number of reporting sensors and by each sensor's presence.
+
+    Backs the payload features with raw rates: emulated or scripted clients
+    tend to report few sensors.
+    """
+    payloads = [parse_payload(r["sensor_payload"]) or {} for r in records]
+    df = pd.DataFrame({"y": y, "n_sensors": [len(p) for p in payloads]})
+    lines = ["## Positive rate by sensor_payload content", "",
+             "| n_sensors | sessions | positives | positive rate |", "|---|---|---|---|"]
+    for n, g in df.groupby("n_sensors"):
+        lines.append(f"| {n} | {len(g)} | {int(g.y.sum())} | {g.y.mean():.4f} |")
+    lines += ["", "| sensor | rate when present | rate when absent |", "|---|---|---|"]
+    for sensor in SENSORS:
+        has = np.array([sensor in p for p in payloads])
+        lines.append(f"| {sensor} | {y[has].mean():.4f} | {y[~has].mean():.4f} |")
+    return lines + [""]
+
+
 def account_history_check(records, y, groups) -> list[str]:
     """Would per-account history features help? (They would make the worker stateful.)
 
@@ -255,6 +274,7 @@ def main() -> None:
     report += fold_balance_table(X, y, groups)
     report += ring_negatives_table(records, y, groups, rings)
     report += account_history_check(records, y, groups)
+    report += sensor_rate_tables(records, y)
     report += ablation_table(X, y, groups, rings)
 
     lr_oof = oof_scores(make_lr, X, y, groups, sgkf())
