@@ -10,7 +10,7 @@ export INPUT_PATH ?= data/stream_sessions.csv
 export TRAIN_PATH ?= data/sessions_train.csv
 export MODEL_DIR ?= models
 export OUT_DIR ?= out
-export REPLAY_SPEED ?= 0
+export REPLAY_SECONDS ?= 60
 
 .PHONY: setup test train run inspect clean
 
@@ -28,7 +28,7 @@ test:
 train: ## optional: rebuild models/ and reports/cv_report.md (model is already committed)
 	$(PY) -m geo_risk.train
 
-run: ## replay the stream through the scorer
+run: ## replay the stream in ~REPLAY_SECONDS (fast: make run REPLAY_SPEED=0)
 	$(PY) -m geo_risk.run
 
 inspect: ## summarise out/ (top risks, degraded/DLQ counts, latency)

@@ -9,6 +9,7 @@ this class behind the same publish/consume calls.
 
 from __future__ import annotations
 
+import os
 import queue
 
 _END = object()
@@ -16,6 +17,7 @@ _END = object()
 
 class LocalBroker:
     def __init__(self, maxsize: int = 1000):
+        self.capacity = maxsize
         self._q: queue.Queue = queue.Queue(maxsize=maxsize)
 
     def publish(self, message: dict) -> None:
@@ -38,5 +40,5 @@ class LocalBroker:
 
 def make_broker(kind: str) -> LocalBroker:
     if kind == "local":
-        return LocalBroker()
+        return LocalBroker(int(os.environ.get("QUEUE_MAXSIZE", "1000")))
     raise ValueError(f"unsupported BROKER={kind!r}; only 'local' is implemented")
