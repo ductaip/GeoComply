@@ -1,0 +1,21 @@
+[project]
+name = "geo-risk"
+version = "0.1.0"
+description = "Session risk scoring: feature engineering, group-CV training, and a streaming scorer."
+requires-python = "==3.11.*"
+dependencies = [
+    "numpy==2.2.6",
+    "pandas==2.2.3",
+    "scikit-learn==1.6.1",
+    "joblib==1.5.1",
+]
+
+[dependency-groups]
+dev = ["pytest==8.4.1"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
