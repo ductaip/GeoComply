@@ -1,6 +1,7 @@
 {
-  "model_version": "lr-20261205-068cdec",
-  "trained_at": "2026-12-05T11:39:51+00:00",
+  "model_version": "dbe854b9b596",
+  "trained_at": "2026-12-05T11:47:35+00:00",
+  "train_data_sha256": "2cb1b464d706010b75d61e134142b4140bd9797a2f221c13231a9257a070d853",
   "sklearn_version": "1.6.1",
   "model_sha256": "dbe854b9b5968b13ea1f9e5011668a94c54be405de05ced691b1e578cd787178",
   "feature_names": [

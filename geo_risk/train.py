@@ -15,7 +15,6 @@ import csv
 import hashlib
 import json
 import os
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -174,11 +173,24 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def git_sha() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+def threshold_by_segment(y, scores, groups, rings, threshold) -> list[str]:
+    """Precision/recall at the chosen threshold, separately for ring and non-ring accounts.
+
+    The global precision target is met mostly by ring accounts, where nearly
+    every session is positive; this shows what the same threshold does to the
+    sparse positives in ordinary accounts.
+    """
+    is_ring = np.isin(groups, list(rings))
+    lines = ["| segment | sessions | positives | alerts | TP | precision | recall |",
+             "|---|---|---|---|---|---|---|"]
+    for name, mask in [("all", np.ones_like(is_ring)), ("ring", is_ring), ("non-ring", ~is_ring)]:
+        yt, alert = y[mask], scores[mask] >= threshold
+        tp = int((alert & (yt == 1)).sum())
+        prec = f"{tp / alert.sum():.3f}" if alert.sum() else "n/a (no alerts)"
+        rec = f"{tp / yt.sum():.3f}" if yt.sum() else "n/a"
+        lines.append(f"| {name} | {mask.sum()} | {int(yt.sum())} | {int(alert.sum())} | {tp} | "
+                     f"{prec} | {rec} |")
+    return lines
 
 
 def main() -> None:
@@ -212,7 +224,12 @@ def main() -> None:
     for name, m in [("LogisticRegression (chosen)", lr_m), ("HistGradientBoosting", hgb_m)]:
         report.append(f"| {name} | {m['ap']:.3f} | {m['ap_ring']:.3f} | "
                       f"{m['ap_non_ring']:.3f} | {m['roc_auc']:.3f} |")
-    report += ["", f"- LR AP per fold: {[round(float(a), 3) for a in folds]}",
+    fold_pos = [int(y[te].sum()) for _, te in sgkf().split(X, y, groups)]
+    report += ["", "LR per StratifiedGroupKFold fold (positives cluster in a few big accounts,",
+               "so folds cannot be balanced and per-fold AP swings widely):", "",
+               "| fold | positives | AP |", "|---|---|---|"]
+    report += [f"| {i} | {p} | {a:.3f} |" for i, (p, a) in enumerate(zip(fold_pos, folds), 1)]
+    report += ["",
                f"- base rate ring {lr_m['base_rate_ring']:.4f} ({lr_m['n_pos_ring']} pos), "
                f"non-ring {lr_m['base_rate_non_ring']:.4f} ({lr_m['n_pos_non_ring']} pos)", ""]
 
@@ -220,16 +237,22 @@ def main() -> None:
     report += ["## Threshold", "",
                f"- lowest OOF threshold with precision >= {TARGET_PRECISION}: {thr['threshold']:.4f}",
                f"- OOF precision {thr['oof_precision']:.3f}, recall {thr['oof_recall']:.3f}, "
-               f"alert rate {thr['oof_alert_rate']:.4f}", ""]
+               f"alert rate {thr['oof_alert_rate']:.4f}", "",
+               "At this threshold, split by account type (OOF):", ""]
+    report += threshold_by_segment(y, lr_oof, groups, rings, thr["threshold"]) + [""]
 
     model_dir.mkdir(parents=True, exist_ok=True)
     model_path = model_dir / "model.joblib"
     joblib.dump(make_lr().fit(X, y), model_path)
+    model_sha = sha256(model_path)
     meta = {
-        "model_version": f"lr-{datetime.now(timezone.utc):%Y%m%d}-{git_sha()}",
+        # Version = content hash, so it identifies the exact bytes being served
+        # (a git sha would name the commit before the artifact was committed).
+        "model_version": model_sha[:12],
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "train_data_sha256": sha256(Path(train_path)),
         "sklearn_version": sklearn.__version__,
-        "model_sha256": sha256(model_path),
+        "model_sha256": model_sha,
         "feature_names": FEATURE_NAMES,
         **thr,
         "cv": {"scheme": f"StratifiedGroupKFold({N_SPLITS}) by account_id",
