@@ -109,6 +109,7 @@ make redis-down   # stop and remove the containers
 | `TRAIN_PATH` | `data/sessions_train.csv` | used by `make train` |
 | `REDIS_PORT` / `REDIS_URL` | `6379` / `redis://localhost:6379/0` | Redis mode only (host side; containers use `redis://redis:6379/0`) |
 | `CLAIM_IDLE_MS` | `5000` | Redis mode: a message unacked this long is claimed by another worker |
+| `MAX_DELIVERIES` | `3` | Redis mode: a claimed message delivered more times than this is dead-lettered as poison |
 | `CRASH_AFTER` | `300` | `demo-crash`: kill scorer-1 after it has processed this many records |
 
 **Assumptions.**
@@ -291,8 +292,10 @@ make … export ──▶ out/scores.csv, quarantine.jsonl, dead_letter.jsonl, m
 | No `session_id`, wrong number of CSV fields, non-record message, any unexpected exception | rejected to `dead_letter.jsonl`, not scored, stream continues | synthetic tests (the real stream has none: 0 lines) |
 | Model missing, sha256 mismatch, feature list drift, sklearn mismatch | `FATAL: …` and exit code 2 before scoring | tests in `tests/test_pipeline.py` |
 | Consumer slower than the stream | queue fills to `QUEUE_MAXSIZE`, producer blocks; nothing is dropped, memory bounded | back-pressure test; unthrottled run reached depth 999/1000 |
+| Producer fails mid-stream (local mode, e.g. the source file becomes unreadable) | the stream is closed in a `finally`, so the scorer drains what it received and stops; outputs cover those records, `metrics.json` has `producer_error`, exit code 1 | `tests/test_pipeline.py::test_producer_failure_mid_stream_ends_run_with_partial_outputs` (hangs without the fix) |
 | Scorer crashes mid-stream (local mode) | queued, unscored records are lost and the replay must be rerun | known limitation of the in-process queue |
 | Scorer crashes mid-stream (Redis mode) | its unacked messages stay pending; another worker claims them after `CLAIM_IDLE_MS`; the sink is a hash keyed by `session_id`, so a message that was written but not acked is rewritten, not duplicated | `make demo-crash`, asserted in CI: 4430 scored, 0 duplicates, 0 pending, ≥1 claimed |
+| Poison message: a record that kills every worker that claims it (Redis mode) | when a claimed message's delivery count exceeds `MAX_DELIVERIES` (default 3), it goes to the dead letter as `max_deliveries_exceeded` and is acked, not scored; counted as `poison` per worker | `tests/test_redis_mode.py::test_poison_message_goes_to_dead_letter_and_is_acked` (real Redis, CI redis job) |
 
 <!-- TAI: viết lại --> Why score degraded records instead of dropping them:
 the remaining fields (`handshake_ms`, `sensor_consistency`) still carry most of
