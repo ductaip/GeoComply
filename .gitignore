@@ -1,0 +1,6 @@
+GEOCOMPLY_TAKEHOME_PLAN.md
+.venv/
+out/
+__pycache__/
+*.pyc
+.pytest_cache/
