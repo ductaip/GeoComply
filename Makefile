@@ -17,7 +17,10 @@ export REPLAY_SECONDS ?= 60
 setup: ## install uv (if missing), Python 3.11 and locked deps
 	@if [ ! -x "$(UV)" ]; then \
 	  echo "uv not found; installing into $(UV_DIR)"; \
-	  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=$(UV_DIR) UV_NO_MODIFY_PATH=1 sh; \
+	  if command -v curl >/dev/null; then fetch="curl -LsSf"; \
+	  elif command -v wget >/dev/null; then fetch="wget -qO-"; \
+	  else echo "need curl or wget to download uv (see README prerequisites)"; exit 1; fi; \
+	  $$fetch https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=$(UV_DIR) UV_NO_MODIFY_PATH=1 sh; \
 	fi
 	$(UV) python install 3.11
 	$(UV) sync --frozen
