@@ -10,6 +10,14 @@
 - Optional Redis Streams mode (`make demo-crash`): kill a worker mid-batch and nothing is lost or duplicated. CI checks this.
 - Finding 2: `noise_a` and the UA version identify the account, so they only look useful under random CV. Both are excluded.
 
+## How I approached it
+
+1. I looked at the data before modelling. The stream accounts are all new, `noise_a` and the UA version identify accounts, 6 accounts hold 90.2% of the positives, and the stream has 8 broken records. These findings set the evaluation and the failure policy.
+2. I built the shared `featurize()` first, then grouped CV with ring / non-ring reporting, then the local pipeline, then tests, CI and a clean-machine run.
+3. I added the Redis mode only after the required path ran end to end on a clean machine.
+4. I reviewed my own pipeline and fixed two liveness bugs (producer failure, poison messages), each with a test.
+5. In a final pass I checked every number in this README against outputs printed by the repo.
+
 ---
 
 ## How to run
