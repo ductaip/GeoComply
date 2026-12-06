@@ -15,8 +15,8 @@
 1. I looked at the data before modelling. The stream accounts are all new, `noise_a` and the UA version identify accounts, 6 accounts hold 90.2% of the positives, and the stream has 8 broken records. These findings set the evaluation and the failure policy.
 2. I built the shared `featurize()` first, then grouped CV with ring / non-ring reporting, then the local pipeline, then tests, CI and a clean-machine run.
 3. I added the Redis mode only after the required path ran end to end on a clean machine.
-4. I reviewed my own pipeline and fixed two liveness bugs (producer failure, poison messages), each with a test.
-5. In a final pass I checked every number in this README against outputs printed by the repo.
+4. With AI assistance, I reviewed my own pipeline and fixed two liveness bugs (producer failure, poison messages), each with a test.
+5. Final pass: every number in this README was checked against outputs printed by the repo, and I spot-checked the key ones myself.
 
 ---
 
